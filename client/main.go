@@ -1,74 +1,98 @@
+// Command client benchmarks round trips to a UDS engine (Rust or Zig).
+//
+// Each message is a 4-byte little-endian length followed by that many bytes.
+// The engine replies in the same framing with "PROCESSED: [<UPPERCASED>]".
 package main
 
 import (
+	"bufio"
+	"bytes"
+	"encoding/binary"
+	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
+	"slices"
 	"time"
 )
 
-// func main() {
-// 	socketPath := "/tmp/rust_engine.sock"
-
-// 	// 1. Connect to Rust via Unix Domain Socket
-// 	conn, err := net.Dial("unix", socketPath)
-// 	if err != nil {
-// 		log.Fatalf("Failed to connect to Rust UDS: %v", err)
-// 	}
-// 	defer conn.Close()
-
-// 	payload := "high performance byte payload"
-
-// 	// Measure round-trip execution latency!
-// 	start := time.Now()
-
-// 	// 2. Send bytes to Rust
-// 	_, err = conn.Write([]byte(payload))
-// 	if err != nil {
-// 		log.Fatalf("Failed to write to UDS: %v", err) // 	}
-// 	// 3. Read response bytes from Rust
-// 	buffer := make([]byte, 1024)
-// 	n, err := conn.Read(buffer)
-// 	if err != nil {
-// 		log.Fatalf("Failed to read from UDS: %v", err)
-// 	}
-// 	elapsed := time.Since(start)
-
-// 	fmt.Printf("Go Sent: %s\n", payload)
-// 	fmt.Printf("Go Received: %s\n", string(buffer[:n]))
-// 	fmt.Printf("Round-Trip Latency: %v (%d Microseconds! and %d Nanoseconds!)\n", elapsed, elapsed.Microseconds(), elapsed.Nanoseconds())
-// }
-
 func main() {
-	socketPath := "/tmp/rust_engine.sock"
+	socketPath := flag.String("socket", "/tmp/rust_engine.sock", "path of the engine's Unix socket")
+	iterations := flag.Int("n", 100_000, "number of timed round trips")
+	warmup := flag.Int("warmup", 1_000, "untimed round trips before measuring")
+	message := flag.String("msg", "high performance byte payload", "payload to send")
+	flag.Parse()
 
-	// 1. Dial ONCE(Establish connection before timer status)
-	conn, err := net.Dial("unix", socketPath)
+	if *iterations < 1 {
+		log.Fatal("-n must be at least 1")
+	}
+
+	conn, err := net.Dial("unix", *socketPath)
 	if err != nil {
-		log.Fatalf("Failed to connect: %v", err)
+		log.Fatalf("connect to %s: %v", *socketPath, err)
 	}
 	defer conn.Close()
 
-	payload := []byte("high performance byte payload")
-	buffer := make([]byte, 1024)
+	payload := []byte(*message)
+	request := frame(payload)
+	want := []byte("PROCESSED: [" + string(bytes.ToUpper(payload)) + "]")
 
-	// 2. Warm up the socket and CPU core
-	conn.Write(payload)
-	conn.Read(buffer)
+	r := bufio.NewReaderSize(conn, len(want)+4)
+	reply := make([]byte, len(want))
 
-	iterations := 100_000
-
-	// 3. Benchmark 100_000 round-trips over the ALREADY OPEN socket!
-	start := time.Now()
-
-	for range iterations {
-		conn.Write(payload)
-		conn.Read(buffer)
+	roundTrip := func() {
+		if _, err := conn.Write(request); err != nil {
+			log.Fatalf("write: %v", err)
+		}
+		var header [4]byte
+		if _, err := io.ReadFull(r, header[:]); err != nil {
+			log.Fatalf("read reply length: %v", err)
+		}
+		if n := binary.LittleEndian.Uint32(header[:]); int(n) != len(want) {
+			log.Fatalf("reply length %d, want %d", n, len(want))
+		}
+		if _, err := io.ReadFull(r, reply); err != nil {
+			log.Fatalf("read reply: %v", err)
+		}
 	}
 
-	totalTime := time.Since(start)
-	avgLatency := totalTime / time.Duration(iterations)
+	// Check the reply once, then warm up the socket, the scheduler and the CPU caches.
+	roundTrip()
+	if !bytes.Equal(reply, want) {
+		log.Fatalf("unexpected reply %q, want %q", reply, want)
+	}
+	for range *warmup {
+		roundTrip()
+	}
 
-	fmt.Printf("Total time for %d messages: %v\n", iterations, totalTime)
-	fmt.Printf("Average Per-Message Latency: %v (%d Nanoseconds!)\n", avgLatency, avgLatency.Nanoseconds())
+	samples := make([]time.Duration, *iterations)
+	start := time.Now()
+	for i := range samples {
+		t := time.Now()
+		roundTrip()
+		samples[i] = time.Since(t)
+	}
+	total := time.Since(start)
+
+	// Make sure the last reply was right too, outside the timed loop.
+	if !bytes.Equal(reply, want) {
+		log.Fatalf("unexpected reply %q, want %q", reply, want)
+	}
+
+	slices.Sort(samples)
+	pct := func(p float64) time.Duration { return samples[int(p*float64(len(samples)-1))] }
+
+	fmt.Printf("Socket:   %s\n", *socketPath)
+	fmt.Printf("Reply:    %s\n", reply)
+	fmt.Printf("Messages: %d in %v (%.0f round trips/s)\n",
+		*iterations, total.Round(time.Millisecond), float64(*iterations)/total.Seconds())
+	fmt.Printf("Latency:  avg %v  p50 %v  p99 %v  p99.9 %v  max %v\n",
+		total/time.Duration(*iterations), pct(0.50), pct(0.99), pct(0.999), samples[len(samples)-1])
+}
+
+// frame prefixes payload with its length as a 4-byte little-endian integer.
+func frame(payload []byte) []byte {
+	out := binary.LittleEndian.AppendUint32(make([]byte, 0, 4+len(payload)), uint32(len(payload)))
+	return append(out, payload...)
 }
