@@ -24,9 +24,20 @@ one `read` can return half a message or two messages at once.
 Needs Go, Rust (cargo) and Zig 0.17.1.
 
 ```sh
-./bench.sh                    # build everything, run the client against both engines
+./bench.sh                    # build everything, 5 runs per engine, print the medians
 ./bench.sh -n 500000 -msg hi  # extra flags go to the client
+RUNS=10 PIN=0 ./bench.sh      # 10 runs each, no CPU pinning
 ```
+
+`bench.sh` alternates the engines run by run (Rust, Zig, Rust, Zig, ...) so
+background noise hits both equally, and pins the engine and the client to two
+different physical cores (`ENGINE_CPU=4`, `CLIENT_CPU=8` by default; check
+`lscpu -e` on your machine). It prints every run, then the median of each
+column and the range of p99 across runs.
+
+For steadier tail latency (p99 and up), close busy apps while it runs and
+switch the CPU governor to `performance` for the duration
+(`sudo cpupower frequency-set -g performance`, then back to `powersave`).
 
 Or by hand:
 
@@ -37,19 +48,23 @@ cd client && go run . -socket /tmp/zig_engine.sock    # terminal 2
 ```
 
 Client flags: `-socket` (path), `-n` (timed round trips, default 100000),
-`-warmup` (default 1000) and `-msg` (payload). It checks the reply, then
-prints the throughput and the average, p50, p99, p99.9 and max latency.
+`-warmup` (default 1000), `-msg` (payload) and `-csv` (one machine-readable
+line, used by `bench.sh`). It checks the reply, then prints the throughput and
+the average, p50, p99, p99.9 and max latency.
 
 Zig engine tests: `cd engine-zig && zig build test`.
 
 ### Sample result
 
-Fedora, i5-12400F, 100,000 round trips of a 29-byte message:
+Fedora, i5-12400F, `powersave` governor, pinned, median of 5 runs of 100,000
+round trips with a 29-byte message:
 
-| Engine | Round trips/s | avg | p50 | p99 |
-|--------|---------------|-----|-----|-----|
-| Rust | ~208k | 4.8 µs | 4.8 µs | 6.8 µs |
-| Zig | ~240k | 4.2 µs | 3.7 µs | 8.3 µs |
+| Engine | Round trips/s | avg | p50 | p99 | p99 range over runs |
+|--------|---------------|-----|-----|-----|---------------------|
+| Rust | ~205k | 4.9 µs | 4.6 µs | 8.5 µs | 8.2–10.4 µs |
+| Zig | ~249k | 4.0 µs | 3.2 µs | 7.9 µs | 7.7–11.0 µs |
 
-Most of each round trip is the kernel and the scheduler waking the other side,
-so the numbers move a little between runs.
+Zig is consistently faster at the median. The p99 ranges overlap, so the
+tails are about the same: most of each round trip is the kernel and the
+scheduler waking the other side, and one busy moment on the desktop moves p99
+more than the engine does.

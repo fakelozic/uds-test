@@ -22,6 +22,7 @@ func main() {
 	iterations := flag.Int("n", 100_000, "number of timed round trips")
 	warmup := flag.Int("warmup", 1_000, "untimed round trips before measuring")
 	message := flag.String("msg", "high performance byte payload", "payload to send")
+	csv := flag.Bool("csv", false, "print one line: round_trips_per_s,avg_ns,p50_ns,p99_ns,p999_ns,max_ns")
 	flag.Parse()
 
 	if *iterations < 1 {
@@ -82,13 +83,21 @@ func main() {
 
 	slices.Sort(samples)
 	pct := func(p float64) time.Duration { return samples[int(p*float64(len(samples)-1))] }
+	avg := total / time.Duration(*iterations)
+	rate := float64(*iterations) / total.Seconds()
+
+	if *csv {
+		fmt.Printf("%.0f,%d,%d,%d,%d,%d\n", rate, avg.Nanoseconds(), pct(0.50).Nanoseconds(),
+			pct(0.99).Nanoseconds(), pct(0.999).Nanoseconds(), samples[len(samples)-1].Nanoseconds())
+		return
+	}
 
 	fmt.Printf("Socket:   %s\n", *socketPath)
 	fmt.Printf("Reply:    %s\n", reply)
 	fmt.Printf("Messages: %d in %v (%.0f round trips/s)\n",
-		*iterations, total.Round(time.Millisecond), float64(*iterations)/total.Seconds())
+		*iterations, total.Round(time.Millisecond), rate)
 	fmt.Printf("Latency:  avg %v  p50 %v  p99 %v  p99.9 %v  max %v\n",
-		total/time.Duration(*iterations), pct(0.50), pct(0.99), pct(0.999), samples[len(samples)-1])
+		avg, pct(0.50), pct(0.99), pct(0.999), samples[len(samples)-1])
 }
 
 // frame prefixes payload with its length as a 4-byte little-endian integer.
