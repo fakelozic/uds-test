@@ -14,6 +14,17 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(exe);
 
+    // The same engine on raw Linux system calls, without std.Io (for comparison).
+    const raw = b.addExecutable(.{
+        .name = "engine-zig-raw",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/raw.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    b.installArtifact(raw);
+
     const run = b.addRunArtifact(exe);
     run.addPassthruArgs();
     b.step("run", "Run the engine").dependOn(&run.step);

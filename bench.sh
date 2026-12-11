@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Builds the engines and the Go client in release mode, then benchmarks the
-# client against each engine: Rust on tokio, Rust on plain std threads and Zig.
-# Runs alternate between the engines (Rust, Rust-std, Zig, Rust, ...) so
-# background noise hits them all equally, and the summary shows the median of
-# all runs.
+# client against each engine: Rust on tokio, and Rust (std), Zig (std.Io),
+# Zig (raw syscalls), C and C++ on plain threads. Runs alternate between the
+# engines (Rust, Rust-std, Zig, Zig-raw, C, C++, Rust, ...) so background noise
+# hits them all equally, and the summary shows the median of all runs.
 #
 # Settings (environment variables):
 #   RUNS=5          runs per engine
@@ -22,6 +22,8 @@ CLIENT_CPU=${CLIENT_CPU:-8}
 echo "Building..."
 (cd engine && cargo build --release --quiet)
 (cd engine-zig && zig build -Doptimize=ReleaseFast)
+make -s -C engine-c
+make -s -C engine-cpp
 (cd client && go build -o client .)
 
 engine_pin=() client_pin=()
@@ -37,9 +39,11 @@ if [[ $governor != performance && $governor != unknown ]]; then
     echo "  (for steadier numbers: sudo cpupower frequency-set -g performance, and set it back after)"
 fi
 
-names=(Rust Rust-std Zig)
-bins=(./engine/target/release/engine ./engine/target/release/engine-std ./engine-zig/zig-out/bin/engine-zig)
-socks=(/tmp/rust_engine.sock /tmp/rust_std_engine.sock /tmp/zig_engine.sock)
+names=(Rust Rust-std Zig Zig-raw C C++)
+bins=(./engine/target/release/engine ./engine/target/release/engine-std ./engine-zig/zig-out/bin/engine-zig
+    ./engine-zig/zig-out/bin/engine-zig-raw ./engine-c/engine-c ./engine-cpp/engine-cpp)
+socks=(/tmp/rust_engine.sock /tmp/rust_std_engine.sock /tmp/zig_engine.sock /tmp/zig_raw_engine.sock
+    /tmp/c_engine.sock /tmp/cpp_engine.sock)
 pids=()
 results=$(mktemp -p "${XDG_RUNTIME_DIR:-/tmp}" uds-bench.XXXXXX)
 
