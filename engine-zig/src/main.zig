@@ -81,7 +81,7 @@ fn handle(r: *Io.Reader, w: *Io.Writer) HandleError!void {
         try w.writeAll(reply_prefix);
         // Uppercase straight into the writer's buffer: no extra copy.
         const dest = try w.writableSlice(payload.len);
-        _ = std.ascii.upperString(dest, payload);
+        proto.upper(dest, payload);
         var hex: [16]u8 = undefined;
         proto.hex16(proto.workHash(payload), &hex);
         try w.writeAll("] ");

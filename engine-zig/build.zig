@@ -25,6 +25,17 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(raw);
 
+    // Event-driven: a few epoll worker threads serve all connections (like tokio).
+    const epoll = b.addExecutable(.{
+        .name = "engine-zig-epoll",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/epoll.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    b.installArtifact(epoll);
+
     const run = b.addRunArtifact(exe);
     run.addPassthruArgs();
     b.step("run", "Run the engine").dependOn(&run.step);

@@ -1,7 +1,7 @@
 ## Testing UDS (Unix Domain Sockets) with Go, Rust, Zig, C and C++
 
 A Go client sends messages over a Unix domain socket to an "engine" and times
-the round trips. There are six engines that behave the same way:
+the round trips. There are seven engines that behave the same way:
 
 | Folder | Engine | Default socket |
 |--------|--------|----------------|
@@ -9,6 +9,7 @@ the round trips. There are six engines that behave the same way:
 | `engine-rust/` (`src/bin/engine-rust-std.rs`) | Rust (std only, one thread per connection) | `/tmp/rust_std_engine.sock` |
 | `engine-zig/` (`src/main.zig`) | Zig 0.17 (`std.Io`, one thread per connection) | `/tmp/zig_engine.sock` |
 | `engine-zig/` (`src/raw.zig`) | Zig 0.17 (raw Linux system calls, one thread per connection) | `/tmp/zig_raw_engine.sock` |
+| `engine-zig/` (`src/epoll.zig`) | Zig 0.17 (epoll, one worker thread per CPU, like tokio) | `/tmp/zig_epoll_engine.sock` |
 | `engine-c/` | C17 (POSIX sockets, one pthread per connection) | `/tmp/c_engine.sock` |
 | `engine-cpp/` | C++23 (POSIX sockets, one `std::thread` per connection) | `/tmp/cpp_engine.sock` |
 | `client/` | Go benchmark client | |
@@ -59,6 +60,7 @@ cd engine-rust && cargo run --release                 # terminal 1
 cd engine-rust && cargo run --release --bin engine-rust-std  # or this one
 cd engine-zig && zig build run -Doptimize=ReleaseFast # or this one
 engine-zig/zig-out/bin/engine-zig-raw                 # or this one (after zig build)
+engine-zig/zig-out/bin/engine-zig-epoll               # or this one (after zig build)
 make -C engine-c && engine-c/engine-c                 # or this one
 make -C engine-cpp && engine-cpp/engine-cpp           # or this one
 cd client && go run . -socket /tmp/zig_engine.sock    # terminal 2
@@ -117,32 +119,60 @@ LEVELS="100 1000" DURATION=5s RUNS=1 ./scale.sh
 ```
 
 Result (`performance` governor, engines on logical CPUs 2–5, client on 6–9,
-i.e. two physical cores each, median of 3 runs):
+i.e. two physical cores each, median of 3 runs; sorted by the 1,000-client
+throughput; engines within about 1% share a row):
 
 | Engine | 1 conn | 10 conns | 100 conns | 1000 conns | p99 at 100 | p99 at 1000 |
 |--------|-------:|---------:|----------:|-----------:|-----------:|------------:|
-| Rust (tokio) | 48k/s | **225k/s** | **236k/s** | **218k/s** | **0.95 ms** | **17 ms** |
-| Rust (std threads) | 49k/s | 203k/s | 209k/s | 192k/s | 5.8 ms | 69 ms |
-| C (pthreads) | 48k/s | 213k/s | 217k/s | 198k/s | 5.6 ms | 62 ms |
-| C++ (std::thread) | 48k/s | 213k/s | 217k/s | 198k/s | 5.6 ms | 61 ms |
-| Zig (raw syscalls) | 46k/s | 179k/s | 182k/s | 173k/s | 6.9 ms | 74 ms |
-| Zig (std.Io threads) | 46k/s | 179k/s | 181k/s | 172k/s | 6.9 ms | 74 ms |
+| Zig (epoll workers) | 51k/s | 228k/s | **251k/s** | **231k/s** | 1.09 ms | **6.0 ms** |
+| Rust (tokio) | 50k/s | **231k/s** | 238k/s | 222k/s | **0.93 ms** | 17 ms |
+| C (pthreads) ≈ C++ (std::thread) | 51k/s | 215k/s | 219k/s | 201–202k/s | 5.6–5.9 ms | 56–58 ms |
+| Zig (raw syscalls) ≈ Zig (std.Io threads) | 52k/s | 209k/s | 212–213k/s | 197–198k/s | 5.7 ms | 56–58 ms |
+| Rust (std threads) | 52k/s | 210k/s | 212k/s | 194k/s | 5.5 ms | 59 ms |
 
 What changes under real load:
 
-- **tokio wins once there are many clients.** It runs 4 worker threads (one
-  per CPU it's given) and switches between connections inside them. The
-  thread-per-connection engines run up to 1,000 OS threads on 4 CPUs, and the
-  kernel's switching between them costs throughput and, above all, fairness:
-  their median is lower, but their slowest 1% is 4–6× worse (p99 of 62–74 ms
-  against 17 ms at 1,000 clients). This is the case tokio is built for.
-- **The `std.Io` layer stops mattering.** Both Zig engines are equal here: when
-  each message carries real work, a few nanoseconds per system call vanish.
-- **Zig is about 15% behind C on throughput,** and both Zig engines are, so it
-  comes from the compute part (the hash and uppercase loops), not the I/O.
-  The cause hasn't been pinned down yet.
-- With one client, all six are within about 5%: one connection can only use
+- **Event-driven engines win once there are many clients.** tokio and the
+  epoll Zig engine run one worker thread per CPU (4 here) and switch between
+  connections inside them. The thread-per-connection engines run up to 1,000
+  OS threads on 4 CPUs, and the kernel's switching between them costs
+  throughput and, above all, fairness: their median is lower, but their
+  slowest 1% is about 10× worse than the epoll engine's at 1,000 clients.
+- **The epoll Zig engine leads from 100 clients up**, about 5% ahead of tokio
+  on throughput, with the tightest tail of all (p99 6 ms at 1,000 clients
+  against tokio's 17 ms): each worker serves its ready connections in turn,
+  one read each per round, so nobody waits long. tokio is a hair ahead at 10
+  clients.
+- **The thread-per-connection engines are all within about 4%** (C and C++
+  slightly ahead), whatever the language.
+- With one client, all seven are within about 4%: one connection can only use
   one CPU, and the hashing sets the pace.
+
+#### Zig 0.16/0.17 don't auto-vectorize (and how the engines handle it)
+
+In the first scale runs every Zig engine was 5–15% behind C. Timing the
+per-message work alone showed the hash was identical (about 4 ns per payload
+byte in every language) but the uppercase loop was not: Zig's
+`std.ascii.upperString` ran at 0.33 ns/byte against 0.03 in C. The assembly
+showed why: no SIMD instructions at all. Zig 0.16 and 0.17 switch off LLVM's
+loop vectorizer to work around an LLVM miscompile (0.17.0 release notes, "Loop
+Vectorization Disabled to Work Around Regression"); it returns in 0.18. Even a
+plain byte-sum loop stays scalar.
+
+The Zig engines now uppercase with explicit SIMD (`@Vector` + `@select` in
+`engine-zig/src/proto.zig`, tested against `std.ascii.upperString` on every
+byte value and length). That alone lifted threaded Zig from ~181k to ~213k
+round trips/s at 100 clients and the epoll engine from ~208k to ~251k.
+
+What the hot loops compile to (x86-64, `-march=native` or the Zig default):
+
+| Loop | Zig 0.17 (LLVM) | C / C++ (GCC 16) | Rust (LLVM) |
+|------|-----------------|------------------|-------------|
+| FNV hash | unrolled 8 bytes × 4 rounds, scalar `imul` | 6-instruction scalar loop | unrolled like Zig |
+| uppercase | 32-byte `ymm` loop (explicit `@Vector`) | auto-vectorized `ymm` loop | auto-vectorized, unrolled `ymm` |
+
+The hash can't be vectorized in any language (each byte depends on the last
+result), so LLVM's unrolling and GCC's tight loop run at the same speed.
 
 Notes from tuning:
 

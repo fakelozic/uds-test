@@ -113,7 +113,7 @@ const Conn = struct {
             std.mem.writeInt(u32, c.out[0..4], @intCast(reply_len), .little);
             @memcpy(c.out[4..][0..reply_prefix.len], reply_prefix);
             const tail = c.out[4 + reply_prefix.len ..];
-            _ = std.ascii.upperString(tail[0..len], payload);
+            proto.upper(tail[0..len], payload);
             tail[len] = ']';
             tail[len + 1] = ' ';
             proto.hex16(proto.workHash(payload), tail[len + 2 ..][0..16]);

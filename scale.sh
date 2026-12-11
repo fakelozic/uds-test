@@ -34,11 +34,12 @@ echo "Engines on CPUs $ENGINE_CPUS, client on CPUs $CLIENT_CPUS"
 echo "CPU governor: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo unknown)"
 echo "Levels: $LEVELS connections; $DURATION each after a $WARMUP warm-up; $RUNS runs"
 
-names=(Rust Rust-std Zig Zig-raw C C++)
+names=(Rust Rust-std Zig Zig-raw Zig-epoll C C++)
 bins=(./engine-rust/target/release/engine-rust ./engine-rust/target/release/engine-rust-std ./engine-zig/zig-out/bin/engine-zig
-    ./engine-zig/zig-out/bin/engine-zig-raw ./engine-c/engine-c ./engine-cpp/engine-cpp)
+    ./engine-zig/zig-out/bin/engine-zig-raw ./engine-zig/zig-out/bin/engine-zig-epoll ./engine-c/engine-c
+    ./engine-cpp/engine-cpp)
 socks=(/tmp/rust_engine.sock /tmp/rust_std_engine.sock /tmp/zig_engine.sock /tmp/zig_raw_engine.sock
-    /tmp/c_engine.sock /tmp/cpp_engine.sock)
+    /tmp/zig_epoll_engine.sock /tmp/c_engine.sock /tmp/cpp_engine.sock)
 pids=()
 results=$(mktemp -p "${XDG_RUNTIME_DIR:-/tmp}" uds-scale.XXXXXX)
 
@@ -67,7 +68,7 @@ for run in $(seq "$RUNS"); do
                 -duration "$DURATION" -warmup "$WARMUP" -mix -csv)
             echo "${names[$i]},$level,$line" >>"$results"
             IFS=, read -r rate avg p50 p99 p999 max <<<"$line"
-            printf 'run %s  %4s conns  %-8s %8s/s  p50 %9s  p99 %9s\n' "$run" "$level" "${names[$i]}" "$rate" \
+            printf 'run %s  %4s conns  %-9s %8s/s  p50 %9s  p99 %9s\n' "$run" "$level" "${names[$i]}" "$rate" \
                 "$(fmt_ns "$p50")" "$(fmt_ns "$p99")"
         done
     done
@@ -78,11 +79,11 @@ echo "Median of $RUNS runs (round trips/s, then latency):"
 for level in $LEVELS; do
     echo
     echo "$level connection(s):"
-    printf '  %-8s %14s %10s %10s %10s\n' engine "round trips/s" p50 p99 p99.9
+    printf '  %-9s %14s %10s %10s %10s\n' engine "round trips/s" p50 p99 p99.9
     for name in "${names[@]}"; do
         median() { grep "^$name,$level," "$results" | cut -d, -f"$1" | sort -n |
             awk '{a[NR]=$1} END {print (NR%2 ? a[(NR+1)/2] : (a[NR/2]+a[NR/2+1])/2)}'; }
-        printf '  %-8s %14.0f %10s %10s %10s\n' "$name" "$(median 3)" "$(fmt_ns "$(median 5)")" \
+        printf '  %-9s %14.0f %10s %10s %10s\n' "$name" "$(median 3)" "$(fmt_ns "$(median 5)")" \
             "$(fmt_ns "$(median 6)")" "$(fmt_ns "$(median 7)")"
     done
 done
