@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Builds both engines and the Go client in release mode, then benchmarks the
-# client against each engine. Runs alternate between the engines (Rust, Zig,
-# Rust, Zig, ...) so background noise hits both equally, and the summary shows
-# the median of all runs.
+# Builds the engines and the Go client in release mode, then benchmarks the
+# client against each engine: Rust on tokio, Rust on plain std threads and Zig.
+# Runs alternate between the engines (Rust, Rust-std, Zig, Rust, ...) so
+# background noise hits them all equally, and the summary shows the median of
+# all runs.
 #
 # Settings (environment variables):
 #   RUNS=5          runs per engine
@@ -36,9 +37,9 @@ if [[ $governor != performance && $governor != unknown ]]; then
     echo "  (for steadier numbers: sudo cpupower frequency-set -g performance, and set it back after)"
 fi
 
-names=(Rust Zig)
-bins=(./engine/target/release/engine ./engine-zig/zig-out/bin/engine-zig)
-socks=(/tmp/rust_engine.sock /tmp/zig_engine.sock)
+names=(Rust Rust-std Zig)
+bins=(./engine/target/release/engine ./engine/target/release/engine-std ./engine-zig/zig-out/bin/engine-zig)
+socks=(/tmp/rust_engine.sock /tmp/rust_std_engine.sock /tmp/zig_engine.sock)
 pids=()
 results=$(mktemp -p "${XDG_RUNTIME_DIR:-/tmp}" uds-bench.XXXXXX)
 
@@ -49,22 +50,22 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for i in 0 1; do
+for i in "${!names[@]}"; do
     "${engine_pin[@]}" "${bins[$i]}" "${socks[$i]}" >/dev/null &
     pids+=($!)
 done
-for i in 0 1; do
+for i in "${!names[@]}"; do
     for _ in $(seq 50); do [[ -S ${socks[$i]} ]] && break; sleep 0.1; done
 done
 
 echo
-printf '%-5s %-4s %12s %9s %9s %9s %9s %9s\n' engine run "round trips/s" avg p50 p99 p99.9 max
+printf '%-8s %-4s %12s %9s %9s %9s %9s %9s\n' engine run "round trips/s" avg p50 p99 p99.9 max
 for run in $(seq "$RUNS"); do
-    for i in 0 1; do
+    for i in "${!names[@]}"; do
         line=$("${client_pin[@]}" ./client/client -socket "${socks[$i]}" -csv "$@")
         echo "${names[$i]},$line" >>"$results"
         IFS=, read -r rate avg p50 p99 p999 max <<<"$line"
-        printf '%-5s %-4s %12s %7.2fµs %7.2fµs %7.2fµs %7.2fµs %7.2fµs\n' "${names[$i]}" "$run" "$rate" \
+        printf '%-8s %-4s %12s %7.2fµs %7.2fµs %7.2fµs %7.2fµs %7.2fµs\n' "${names[$i]}" "$run" "$rate" \
             "$(bc -l <<<"$avg/1000")" "$(bc -l <<<"$p50/1000")" "$(bc -l <<<"$p99/1000")" \
             "$(bc -l <<<"$p999/1000")" "$(bc -l <<<"$max/1000")"
     done
@@ -73,12 +74,12 @@ done
 # Median of each column per engine, plus the p99 range to show how noisy the runs were.
 echo
 echo "Median of $RUNS runs:"
-printf '%-5s %12s %9s %9s %9s %9s   %s\n' engine "round trips/s" avg p50 p99 p99.9 "p99 range"
+printf '%-8s %12s %9s %9s %9s %9s   %s\n' engine "round trips/s" avg p50 p99 p99.9 "p99 range"
 for name in "${names[@]}"; do
     median() { grep "^$name," "$results" | cut -d, -f"$1" | sort -n | awk '{a[NR]=$1} END {print (NR%2 ? a[(NR+1)/2] : (a[NR/2]+a[NR/2+1])/2)}'; }
     lo=$(grep "^$name," "$results" | cut -d, -f5 | sort -n | head -1)
     hi=$(grep "^$name," "$results" | cut -d, -f5 | sort -n | tail -1)
-    printf '%-5s %12.0f %7.2fµs %7.2fµs %7.2fµs %7.2fµs   %.2f–%.2fµs\n' "$name" "$(median 2)" \
+    printf '%-8s %12.0f %7.2fµs %7.2fµs %7.2fµs %7.2fµs   %.2f–%.2fµs\n' "$name" "$(median 2)" \
         "$(bc -l <<<"$(median 3)/1000")" "$(bc -l <<<"$(median 4)/1000")" "$(bc -l <<<"$(median 5)/1000")" \
         "$(bc -l <<<"$(median 6)/1000")" "$(bc -l <<<"$lo/1000")" "$(bc -l <<<"$hi/1000")"
 done

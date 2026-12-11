@@ -1,11 +1,12 @@
 ## Testing UDS (Unix Domain Sockets) with Go, Rust and Zig
 
 A Go client sends messages over a Unix domain socket to an "engine" and times
-the round trips. There are two engines that behave the same way:
+the round trips. There are three engines that behave the same way:
 
 | Folder | Engine | Default socket |
 |--------|--------|----------------|
-| `engine/` | Rust (tokio, one task per connection) | `/tmp/rust_engine.sock` |
+| `engine/` (`src/main.rs`) | Rust (tokio, one task per connection) | `/tmp/rust_engine.sock` |
+| `engine/` (`src/bin/engine-std.rs`) | Rust (std only, one thread per connection) | `/tmp/rust_std_engine.sock` |
 | `engine-zig/` | Zig 0.17 (`std.Io`, one thread per connection) | `/tmp/zig_engine.sock` |
 | `client/` | Go benchmark client | |
 
@@ -29,8 +30,8 @@ Needs Go, Rust (cargo) and Zig 0.17.1.
 RUNS=10 PIN=0 ./bench.sh      # 10 runs each, no CPU pinning
 ```
 
-`bench.sh` alternates the engines run by run (Rust, Zig, Rust, Zig, ...) so
-background noise hits both equally, and pins the engine and the client to two
+`bench.sh` alternates the engines run by run (Rust, Rust-std, Zig, Rust, ...)
+so background noise hits them all equally, and pins the engine and the client to two
 different physical cores (`ENGINE_CPU=4`, `CLIENT_CPU=8` by default; check
 `lscpu -e` on your machine). It prints every run, then the median of each
 column and the range of p99 across runs.
@@ -43,6 +44,7 @@ Or by hand:
 
 ```sh
 cd engine && cargo run --release                      # terminal 1
+cd engine && cargo run --release --bin engine-std     # or this one
 cd engine-zig && zig build run -Doptimize=ReleaseFast # or this one
 cd client && go run . -socket /tmp/zig_engine.sock    # terminal 2
 ```
@@ -56,15 +58,33 @@ Zig engine tests: `cd engine-zig && zig build test`.
 
 ### Sample result
 
-Fedora, i5-12400F, `powersave` governor, pinned, median of 5 runs of 100,000
-round trips with a 29-byte message:
+Fedora, i5-12400F, `performance` governor, engine and client pinned to two
+physical cores, median of 10 runs of 1,000,000 round trips each with a
+29-byte message (`RUNS=10 ./bench.sh -n 1000000`):
 
 | Engine | Round trips/s | avg | p50 | p99 | p99 range over runs |
 |--------|---------------|-----|-----|-----|---------------------|
-| Rust | ~205k | 4.9 µs | 4.6 µs | 8.5 µs | 8.2–10.4 µs |
-| Zig | ~249k | 4.0 µs | 3.2 µs | 7.9 µs | 7.7–11.0 µs |
+| Rust (tokio) | ~209k | 4.8 µs | 4.6 µs | 8.4 µs | 8.1–8.8 µs |
+| Rust (std threads) | ~264k | 3.8 µs | 3.1 µs | 7.6 µs | 7.4–8.1 µs |
+| Zig (std.Io threads) | ~249k | 4.0 µs | 3.1–4.3 µs | 7.8 µs | 7.6–8.3 µs |
 
-Zig is consistently faster at the median. The p99 ranges overlap, so the
-tails are about the same: most of each round trip is the kernel and the
-scheduler waking the other side, and one busy moment on the desktop moves p99
-more than the engine does.
+The gap is the I/O model, not the language: Rust with plain blocking threads
+is as fast as Zig with blocking threads (within noise; Rust std was ahead by
+about 5% here). tokio adds about 1 µs per round trip for parking a worker and
+waking it through epoll; it pays that back when there are thousands of
+connections, not with one busy one.
+
+Notes from tuning:
+
+- The Rust engines build with `lto = "fat"`, `codegen-units = 1`,
+  `panic = "abort"` and `target-cpu=native` (`engine/.cargo/config.toml`),
+  because `zig build` targets the native CPU by default. That gained 2–4%.
+- tokio's `current_thread` runtime gained about 4% but limits tokio to one
+  core, so the engine keeps the default multi-threaded runtime.
+- All three engines make one read and one write system call per message.
+- The p50 of both thread-based engines flips between ~3.1 and ~4.2 µs from
+  run to run (one mode per run), even with the `performance` governor. It
+  comes from the CPU and scheduler, not the engines. Holding the CPU out of
+  idle states (`/dev/cpu_dma_latency` = 0) made every engine slower (~5.8 µs)
+  and all three equal, probably because idle hyper-threads then spin and
+  take resources from the busy ones.

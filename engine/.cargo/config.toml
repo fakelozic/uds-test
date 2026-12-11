@@ -1,0 +1,4 @@
+# Build for this machine's CPU, as `zig build` does by default, so the
+# Rust and Zig engines are compared on equal terms.
+[build]
+rustflags = ["-C", "target-cpu=native"]
