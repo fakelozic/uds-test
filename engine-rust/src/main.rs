@@ -1,7 +1,7 @@
 //! Rust engine: a Unix domain socket server.
 //!
 //! Each message is a 4-byte little-endian length followed by that many bytes.
-//! The reply is framed the same way and holds `PROCESSED: [<UPPERCASED>]`.
+//! The reply is framed the same way and holds `PROCESSED: [<UPPERCASED>] <16-hex work hash>`.
 //! A connection stays open for any number of messages.
 
 use std::{env, fs, io};
@@ -14,7 +14,8 @@ const DEFAULT_SOCKET_PATH: &str = "/tmp/rust_engine.sock";
 const MAX_PAYLOAD: usize = 64 * 1024;
 
 const REPLY_PREFIX: &[u8] = b"PROCESSED: [";
-const REPLY_SUFFIX: &[u8] = b"]";
+/// Followed by 16 hex digits of the work hash.
+const REPLY_SUFFIX: &[u8] = b"] ";
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -63,13 +64,15 @@ async fn serve_connection(socket: UnixStream) -> io::Result<()> {
 
         payload.resize(len, 0);
         reader.read_exact(&mut payload).await?;
+        let hex = engine_rust::hex16(engine_rust::work_hash(&payload));
         payload.make_ascii_uppercase();
 
-        let reply_len = REPLY_PREFIX.len() + payload.len() + REPLY_SUFFIX.len();
+        let reply_len = REPLY_PREFIX.len() + payload.len() + REPLY_SUFFIX.len() + hex.len();
         writer.write_u32_le(reply_len as u32).await?;
         writer.write_all(REPLY_PREFIX).await?;
         writer.write_all(&payload).await?;
         writer.write_all(REPLY_SUFFIX).await?;
+        writer.write_all(&hex).await?;
         writer.flush().await?;
     }
 }

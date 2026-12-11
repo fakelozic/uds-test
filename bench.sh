@@ -20,7 +20,7 @@ ENGINE_CPU=${ENGINE_CPU:-4}
 CLIENT_CPU=${CLIENT_CPU:-8}
 
 echo "Building..."
-(cd engine && cargo build --release --quiet)
+(cd engine-rust && cargo build --release --quiet)
 (cd engine-zig && zig build -Doptimize=ReleaseFast)
 make -s -C engine-c
 make -s -C engine-cpp
@@ -40,7 +40,7 @@ if [[ $governor != performance && $governor != unknown ]]; then
 fi
 
 names=(Rust Rust-std Zig Zig-raw C C++)
-bins=(./engine/target/release/engine ./engine/target/release/engine-std ./engine-zig/zig-out/bin/engine-zig
+bins=(./engine-rust/target/release/engine-rust ./engine-rust/target/release/engine-rust-std ./engine-zig/zig-out/bin/engine-zig
     ./engine-zig/zig-out/bin/engine-zig-raw ./engine-c/engine-c ./engine-cpp/engine-cpp)
 socks=(/tmp/rust_engine.sock /tmp/rust_std_engine.sock /tmp/zig_engine.sock /tmp/zig_raw_engine.sock
     /tmp/c_engine.sock /tmp/cpp_engine.sock)

@@ -2,7 +2,8 @@
 // model as the Zig and Rust std engines).
 //
 // Each message is a 4-byte little-endian length followed by that many bytes.
-// The reply is framed the same way and holds "PROCESSED: [<UPPERCASED>]".
+// The reply is framed the same way and holds
+// "PROCESSED: [<UPPERCASED>] <16-hex work hash>".
 
 #define _GNU_SOURCE
 #include <errno.h>
@@ -21,12 +22,38 @@
 
 static const char reply_prefix[] = "PROCESSED: [";
 #define PREFIX_LEN (sizeof reply_prefix - 1)
+// "] " and 16 hex digits of the work hash.
+#define SUFFIX_LEN (2 + 16)
+
+// How many times the hash runs over the payload: the "CPU work" knob.
+#define WORK_ROUNDS 4
+
+// 64-bit FNV-1a over the payload, WORK_ROUNDS times in a row (the hash keeps
+// running from one round to the next, so no round can be skipped).
+static uint64_t work_hash(const unsigned char *p, size_t n) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (int r = 0; r < WORK_ROUNDS; r++) {
+        for (size_t i = 0; i < n; i++) {
+            h ^= p[i];
+            h *= 0x100000001b3ULL;
+        }
+    }
+    return h;
+}
+
+static void hex16(uint64_t h, unsigned char out[16]) {
+    static const char digits[] = "0123456789abcdef";
+    for (int i = 15; i >= 0; i--) {
+        out[i] = (unsigned char)digits[h & 0xf];
+        h >>= 4;
+    }
+}
 
 struct conn {
     int fd;
     size_t start, end;  // unread bytes are in[start..end)
     unsigned char in[4 + MAX_PAYLOAD];
-    unsigned char out[4 + PREFIX_LEN + MAX_PAYLOAD + 1];
+    unsigned char out[4 + PREFIX_LEN + MAX_PAYLOAD + SUFFIX_LEN];
 };
 
 enum fill_result { FILL_OK, FILL_EOF, FILL_ERROR };
@@ -96,7 +123,7 @@ static void *serve_connection(void *arg) {
         }
         const unsigned char *payload = c->in + c->start + 4;
 
-        size_t reply_len = PREFIX_LEN + len + 1;
+        size_t reply_len = PREFIX_LEN + len + SUFFIX_LEN;
         store_le32(c->out, (uint32_t)reply_len);
         memcpy(c->out + 4, reply_prefix, PREFIX_LEN);
         unsigned char *dst = c->out + 4 + PREFIX_LEN;
@@ -105,6 +132,8 @@ static void *serve_connection(void *arg) {
             dst[i] = (ch >= 'a' && ch <= 'z') ? (unsigned char)(ch - 32) : ch;
         }
         dst[len] = ']';
+        dst[len + 1] = ' ';
+        hex16(work_hash(payload, len), dst + len + 2);
         c->start += 4 + (size_t)len;
 
         if (send_all(c->fd, c->out, 4 + reply_len) < 0) {

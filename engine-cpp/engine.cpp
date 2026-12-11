@@ -2,7 +2,8 @@
 // same model as the Zig, Rust std and C engines). C++23.
 //
 // Each message is a 4-byte little-endian length followed by that many bytes.
-// The reply is framed the same way and holds "PROCESSED: [<UPPERCASED>]".
+// The reply is framed the same way and holds
+// "PROCESSED: [<UPPERCASED>] <16-hex work hash>".
 
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -27,6 +28,31 @@ constexpr std::string_view default_socket_path = "/tmp/cpp_engine.sock";
 // Largest request the engine accepts. Bigger frames close the connection.
 constexpr std::size_t max_payload = 64 * 1024;
 constexpr std::string_view reply_prefix = "PROCESSED: [";
+// "] " and 16 hex digits of the work hash.
+constexpr std::size_t reply_suffix_len = 2 + 16;
+// How many times the hash runs over the payload: the "CPU work" knob.
+constexpr int work_rounds = 4;
+
+// 64-bit FNV-1a over the payload, work_rounds times in a row (the hash keeps
+// running from one round to the next, so no round can be skipped).
+std::uint64_t work_hash(std::span<const unsigned char> payload) {
+    std::uint64_t h = 0xcbf29ce484222325ULL;
+    for (int r = 0; r < work_rounds; ++r) {
+        for (const unsigned char b : payload) {
+            h ^= b;
+            h *= 0x100000001b3ULL;
+        }
+    }
+    return h;
+}
+
+void hex16(std::uint64_t h, unsigned char* out) {
+    constexpr std::string_view digits = "0123456789abcdef";
+    for (int i = 15; i >= 0; --i) {
+        out[i] = static_cast<unsigned char>(digits[h & 0xf]);
+        h >>= 4;
+    }
+}
 
 // Owns a file descriptor and closes it once.
 class Fd {
@@ -76,13 +102,15 @@ public:
             if ((r = fill(4 + std::size_t{len})) != Fill::ok) return report(r);
 
             const std::span payload{in_.data() + start_ + 4, len};
-            const std::size_t reply_len = reply_prefix.size() + len + 1;
+            const std::size_t reply_len = reply_prefix.size() + len + reply_suffix_len;
             store_le32(out_.data(), static_cast<std::uint32_t>(reply_len));
             auto* dst = std::ranges::copy(reply_prefix, out_.data() + 4).out;
             dst = std::ranges::transform(payload, dst, [](unsigned char ch) {
                       return (ch >= 'a' && ch <= 'z') ? static_cast<unsigned char>(ch - 32) : ch;
                   }).out;
-            *dst = ']';
+            dst[0] = ']';
+            dst[1] = ' ';
+            hex16(work_hash(payload), dst + 2);
             start_ += 4 + std::size_t{len};
 
             if (!send_all({out_.data(), 4 + reply_len})) {
@@ -134,7 +162,7 @@ private:
     Fd fd_;
     std::size_t start_ = 0, end_ = 0;  // unread bytes are in_[start_..end_)
     std::array<unsigned char, 4 + max_payload> in_{};
-    std::array<unsigned char, 4 + reply_prefix.size() + max_payload + 1> out_{};
+    std::array<unsigned char, 4 + reply_prefix.size() + max_payload + reply_suffix_len> out_{};
 };
 
 }  // namespace

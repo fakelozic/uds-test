@@ -1,7 +1,7 @@
 //! Rust engine without tokio: blocking std sockets, one thread per connection
 //! (the same model as the Zig engine). Same protocol as `main.rs`:
 //! a 4-byte little-endian length, then the bytes; replies are
-//! `PROCESSED: [<UPPERCASED>]` framed the same way.
+//! `PROCESSED: [<UPPERCASED>] <16-hex work hash>` framed the same way.
 
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -13,7 +13,8 @@ const DEFAULT_SOCKET_PATH: &str = "/tmp/rust_std_engine.sock";
 const MAX_PAYLOAD: usize = 64 * 1024;
 
 const REPLY_PREFIX: &[u8] = b"PROCESSED: [";
-const REPLY_SUFFIX: &[u8] = b"]";
+/// Followed by 16 hex digits of the work hash.
+const REPLY_SUFFIX: &[u8] = b"] ";
 
 fn main() -> io::Result<()> {
     let socket_path = env::args()
@@ -67,13 +68,15 @@ fn serve_connection(stream: UnixStream) -> io::Result<()> {
 
         payload.resize(len, 0);
         reader.read_exact(&mut payload)?;
+        let hex = engine_rust::hex16(engine_rust::work_hash(&payload));
         payload.make_ascii_uppercase();
 
-        let reply_len = REPLY_PREFIX.len() + payload.len() + REPLY_SUFFIX.len();
+        let reply_len = REPLY_PREFIX.len() + payload.len() + REPLY_SUFFIX.len() + hex.len();
         writer.write_all(&(reply_len as u32).to_le_bytes())?;
         writer.write_all(REPLY_PREFIX)?;
         writer.write_all(&payload)?;
         writer.write_all(REPLY_SUFFIX)?;
+        writer.write_all(&hex)?;
         writer.flush()?;
     }
 }

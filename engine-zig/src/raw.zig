@@ -2,10 +2,11 @@
 //! one thread per connection, written the same way as the C engine. It exists
 //! to measure what the `std.Io` layer costs. Same protocol as `main.zig`:
 //! a 4-byte little-endian length, then the bytes; replies are
-//! `PROCESSED: [<UPPERCASED>]` framed the same way.
+//! `PROCESSED: [<UPPERCASED>] <16-hex work hash>` framed the same way.
 
 const std = @import("std");
 const linux = std.os.linux;
+const proto = @import("proto.zig");
 
 const default_socket_path = "/tmp/zig_raw_engine.sock";
 
@@ -85,7 +86,7 @@ const Conn = struct {
     start: usize = 0,
     end: usize = 0,
     in: [4 + max_payload]u8 = undefined,
-    out: [4 + reply_prefix.len + max_payload + 1]u8 = undefined,
+    out: [4 + reply_prefix.len + max_payload + 2 + 16]u8 = undefined,
 
     const Fill = enum { ok, eof, err };
 
@@ -108,11 +109,14 @@ const Conn = struct {
             if (r != .ok) return report(r);
             const payload = c.in[c.start + 4 ..][0..len];
 
-            const reply_len = reply_prefix.len + len + 1;
+            const reply_len = reply_prefix.len + len + 2 + 16;
             std.mem.writeInt(u32, c.out[0..4], @intCast(reply_len), .little);
             @memcpy(c.out[4..][0..reply_prefix.len], reply_prefix);
-            _ = std.ascii.upperString(c.out[4 + reply_prefix.len ..][0..len], payload);
-            c.out[4 + reply_prefix.len + len] = ']';
+            const tail = c.out[4 + reply_prefix.len ..];
+            _ = std.ascii.upperString(tail[0..len], payload);
+            tail[len] = ']';
+            tail[len + 1] = ' ';
+            proto.hex16(proto.workHash(payload), tail[len + 2 ..][0..16]);
             c.start += 4 + @as(usize, len);
 
             if (!c.sendAll(c.out[0 .. 4 + reply_len])) return;
